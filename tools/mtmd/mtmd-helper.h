@@ -104,6 +104,7 @@ MTMD_API int32_t mtmd_helper_decode_image_chunk(mtmd_context * ctx,
                                                 llama_seq_id seq_id,
                                                 int32_t n_batch,
                                                 llama_pos * new_n_past,
+                                                bool request_embd,
                                                 mtmd_helper_post_decode_callback callback,
                                                 void * user_data);
 

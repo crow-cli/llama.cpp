@@ -1460,7 +1460,10 @@ struct clip_model_loader {
                 case PROJECTOR_TYPE_QWEN3VL:
                     {
                         hparams.n_merge = 2; // default value for Qwen 2 and 2.5
-                        hparams.image_resize_algo = RESIZE_ALGO_BILINEAR;
+                        hparams.image_resize_algo = RESIZE_ALGO_BICUBIC_PILLOW;
+                        // Qwen-VL smart_resize stretches to the target grid (no letterboxing);
+                        // PAD_CEIL would fit-within + black-pad, diverging from the HF processor
+                        hparams.image_resize_pad  = PAD_NONE;
                         get_u32(KEY_SPATIAL_MERGE_SIZE, hparams.n_merge, false);
                         get_u32(KEY_WIN_ATTN_PATTERN, hparams.n_wa_pattern, model.proj_type == PROJECTOR_TYPE_QWEN25VL); // only 2.5 requires it
                         // ref: https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct/blob/main/preprocessor_config.json
@@ -4591,6 +4594,50 @@ bool clip_image_batch_encode(clip_ctx * ctx, int n_threads, const clip_image_f32
         LOG_INF("Stats: mean=%.6f, std=%.6f, min=%.6f, max=%.6f, sum=%.6f\n",
                 mean, sqrtf(variance), min_val, max_val, sum);
         LOG_INF("=== END MTMD_DEBUG_EMBEDDINGS ===\n\n");
+    }
+
+    // validation tap: dump named intermediate tensors to MTMD_DUMP_DIR/<name>.bin
+    // (format: int32 ndims, int64 ne[4], then float32 data). The tensors must have
+    // been marked as graph outputs at build time so their buffers survive scheduling.
+    if (const char * dump_dir = std::getenv("MTMD_DUMP_DIR")) {
+        auto dump_tensor = [&](const char * name) {
+            ggml_tensor * t = ggml_graph_get_tensor(gf, name);
+            if (t == nullptr) {
+                LOG_WRN("dump: tensor '%s' not found in graph\n", name);
+                return;
+            }
+            const int64_t n = ggml_nelements(t);
+            std::vector<float> data(n);
+            if (t->type == GGML_TYPE_F32) {
+                ggml_backend_tensor_get(t, data.data(), 0, ggml_nbytes(t));
+            } else if (t->type == GGML_TYPE_F16) {
+                std::vector<ggml_fp16_t> tmp(n);
+                ggml_backend_tensor_get(t, tmp.data(), 0, ggml_nbytes(t));
+                for (int64_t i = 0; i < n; i++) {
+                    data[i] = ggml_fp16_to_fp32(tmp[i]);
+                }
+            } else {
+                LOG_WRN("dump: tensor '%s' unsupported type %d\n", name, (int) t->type);
+                return;
+            }
+            std::string path = std::string(dump_dir) + "/" + name + ".bin";
+            FILE * f = fopen(path.c_str(), "wb");
+            if (!f) {
+                LOG_ERR("dump: cannot open %s for writing\n", path.c_str());
+                return;
+            }
+            int32_t nd = ggml_n_dims(t);
+            int64_t ne[4] = { t->ne[0], t->ne[1], t->ne[2], t->ne[3] };
+            fwrite(&nd, sizeof(int32_t), 1, f);
+            fwrite(ne, sizeof(int64_t), 4, f);
+            fwrite(data.data(), sizeof(float), data.size(), f);
+            fclose(f);
+            LOG_INF("dump: %s -> %s [ne0=%lld ne1=%lld ne2=%lld type=%d]\n", name, path.c_str(),
+                    (long long) t->ne[0], (long long) t->ne[1], (long long) t->ne[2], (int) t->type);
+        };
+        dump_tensor("inp_raw");
+        dump_tensor("blocks_inp");
+        dump_tensor("blocks_out");
     }
 
     return true;

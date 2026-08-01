@@ -38,6 +38,21 @@ class Qwen2VLModel(TextModel):
 
         return super().filter_tensors((name, gen))
 
+    def modify_tensors(self, data_torch: Tensor, name: str, bid: int | None) -> Iterable[tuple[str, Tensor]]:
+        # ColQwen2/ColPali carry a ColBERT late-interaction projection head
+        # (custom_text_proj: n_embd -> 128) trained on the decoder's last hidden
+        # state. Map it onto the generic dense_2 output so the fork's build_dense_out
+        # emits per-token L2-normalized multi-vectors (res->t_embd_colbert) through
+        # the existing ?colbert=true server/ollama path.
+        if name.startswith("custom_text_proj"):
+            suffix = name.rsplit(".", 1)[-1]  # weight | bias
+            if suffix == "weight":
+                self.gguf_writer.add_embedding_length_out(data_torch.shape[0])
+            yield (gguf.TENSOR_NAMES[gguf.MODEL_TENSOR.DENSE_2_OUT] + "." + suffix, data_torch)
+            return
+
+        yield from super().modify_tensors(data_torch, name, bid)
+
 
 @ModelBase.register("Qwen2VLModel", "Qwen2VLForConditionalGeneration", "Qwen2_5_VLForConditionalGeneration")
 class Qwen2VLVisionModel(MmprojModel):

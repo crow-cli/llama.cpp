@@ -2213,7 +2213,11 @@ uint32_t llama_context::output_reserve(int32_t n_outputs) {
     embd_nextn.size = has_embd_nextn ? n_embd_out*n_outputs_max  : 0;
 
     bool has_embd_sparse  = has_embd && model.cls_sparse;
-    bool has_embd_colbert = has_embd && model.cls_colbert;
+    // colbert multi-vectors come either from a dedicated cls.colbert head (BGE-M3) or
+    // from a lone dense_2 projection (LFM2-ColBERT, converted with
+    // --sentence-transformers-dense-modules). dense_2+dense_3 models (gemma-embedding)
+    // are pooled-only and do not produce per-token colbert vectors.
+    bool has_embd_colbert = has_embd && (model.cls_colbert || (model.dense_2_out_layers && !model.dense_3_out_layers));
 
     embd_sparse.size  = has_embd_sparse  ? (size_t) n_batch : 0;
     embd_colbert.size = has_embd_colbert ? (size_t) n_embd_out * (size_t) n_batch : 0;

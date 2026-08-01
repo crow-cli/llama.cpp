@@ -3306,6 +3306,29 @@ void llm_graph_context::build_dense_out(
     cb(cur, "result_embd_pooled", -1);
     res->t_embd_pooled = cur;
     ggml_build_forward_expand(gf, cur);
+
+    // ColBERT multi-vectors for late-interaction models converted with
+    // --sentence-transformers-dense-modules (e.g. LFM2-ColBERT): these carry a single
+    // dense_2 projection (no dense_3) that maps the per-token hidden states to the
+    // compact ColBERT space (n_embd -> n_embd_out). Project the *per-token* embeddings
+    // (res->t_embd, pre-pooling) and L2-normalize per token, exposing the result as the
+    // colbert embedding — mirroring the BGE-M3 cls.colbert head so the existing
+    // ?colbert=true server/ollama path carries it. Gated on dense_2 && !dense_3 so
+    // pooled-only models (gemma-embedding uses dense_2+dense_3) are unaffected.
+    if (dense_2 && !dense_3 && res->t_embd != nullptr) {
+        ggml_tensor * tok = ggml_mul_mat(ctx0, dense_2, res->t_embd);   // [n_embd_out, n_tokens]
+        if (dense_2_b) {
+            tok = ggml_add(ctx0, tok, dense_2_b);
+        }
+        // per-token unit-L2 normalize (MaxSim late interaction operates on unit vectors)
+        ggml_tensor * tok_sq   = ggml_sqr(ctx0, tok);
+        ggml_tensor * tok_ss   = ggml_sum_rows(ctx0, tok_sq);           // [1, n_tokens]
+        ggml_tensor * tok_norm = ggml_sqrt(ctx0, tok_ss);
+        tok = ggml_div(ctx0, tok, tok_norm);
+        cb(tok, "result_embd_colbert", -1);
+        res->t_embd_colbert = tok;
+        ggml_build_forward_expand(gf, tok);
+    }
 }
 
 
@@ -3337,13 +3360,20 @@ void llm_graph_context::build_pooling(
 
     GGML_ASSERT(inp != nullptr && "missing result_norm/result_embd tensor");
 
+    // the head weights are stored f16 in quantized GGUFs; the CPU backend's
+    // elementwise binary ops (ggml_mul/ggml_add) require matching operand types,
+    // so cast weight operands to f32 (ggml_mul_mat already handles mixed precision).
+    auto as_f32 = [&](ggml_tensor * t) -> ggml_tensor * {
+        return t->type == GGML_TYPE_F32 ? t : ggml_cast(ctx0, t, GGML_TYPE_F32);
+    };
+
     // sparse lexical head: ReLU(sparse_linear(hidden_state)) per token
     // uses ggml_mul + ggml_sum_rows instead of ggml_mul_mat to avoid Vulkan crash with [N,1] weights
     if (cls_sparse) {
-        ggml_tensor * cur_sparse = ggml_mul(ctx0, inp, cls_sparse);
+        ggml_tensor * cur_sparse = ggml_mul(ctx0, inp, as_f32(cls_sparse));
         cur_sparse = ggml_sum_rows(ctx0, cur_sparse);
         if (cls_sparse_b) {
-            cur_sparse = ggml_add(ctx0, cur_sparse, cls_sparse_b);
+            cur_sparse = ggml_add(ctx0, cur_sparse, as_f32(cls_sparse_b));
         }
         cur_sparse = ggml_relu(ctx0, cur_sparse);
         cb(cur_sparse, "result_embd_sparse", -1);
@@ -3351,13 +3381,18 @@ void llm_graph_context::build_pooling(
         ggml_build_forward_expand(gf, cur_sparse);
     }
 
-    // colbert head: linear -> L2-norm per token
+    // colbert head: linear -> per-token L2-normalize to unit norm (matches BGE-M3 F.normalize)
     if (cls_colbert) {
         ggml_tensor * cur_colbert = ggml_mul_mat(ctx0, cls_colbert, inp);
         if (cls_colbert_b) {
-            cur_colbert = ggml_add(ctx0, cur_colbert, cls_colbert_b);
+            cur_colbert = ggml_add(ctx0, cur_colbert, as_f32(cls_colbert_b));
         }
-        cur_colbert = ggml_norm(ctx0, cur_colbert, 1e-5f);
+        // NOTE: ggml_norm is z-score standardization (zero-mean / unit-variance), NOT
+        // unit-L2 — it would center each token vector and distort the trained geometry.
+        ggml_tensor * cur_colbert_sq   = ggml_sqr(ctx0, cur_colbert);         // [n_embd, n_tokens]
+        ggml_tensor * cur_colbert_ss   = ggml_sum_rows(ctx0, cur_colbert_sq); // [1, n_tokens]
+        ggml_tensor * cur_colbert_norm = ggml_sqrt(ctx0, cur_colbert_ss);     // [1, n_tokens]
+        cur_colbert = ggml_div(ctx0, cur_colbert, cur_colbert_norm);          // broadcast per-token
         cb(cur_colbert, "result_embd_colbert", -1);
         res->t_embd_colbert = cur_colbert;
         ggml_build_forward_expand(gf, cur_colbert);

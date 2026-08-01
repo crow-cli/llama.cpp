@@ -1,5 +1,7 @@
 #include "models.h"
 
+#include <cstdlib>
+
 ggml_tensor * clip_graph_qwen2vl::build_inp_with_temporal_merge() {
     ggml_tensor * inp_raw = build_inp_raw();
 
@@ -63,6 +65,7 @@ ggml_cgraph * clip_graph_qwen2vl::build() {
     }
 
     ggml_tensor * inpL           = inp;
+    ggml_set_name(inpL, "blocks_inp");
     ggml_tensor * window_mask    = nullptr;
     ggml_tensor * window_idx     = nullptr;
     ggml_tensor * inv_window_idx = nullptr;
@@ -171,6 +174,8 @@ ggml_cgraph * clip_graph_qwen2vl::build() {
         inpL = cur;
     }
 
+    ggml_set_name(inpL, "blocks_out");
+
     // post-layernorm
     if (model.post_ln_w) {
         inpL = build_norm(inpL, model.post_ln_w, model.post_ln_b, norm_t, eps, n_layer);
@@ -200,6 +205,20 @@ ggml_cgraph * clip_graph_qwen2vl::build() {
 
     // build the graph
     ggml_build_forward_expand(gf, embeddings);
+
+    // debug: expose intermediates as graph outputs so their buffers survive the
+    // backend scheduler's buffer reuse (used by the MTMD_DUMP_DIR validation tap).
+    // ggml_set_output is required — build_forward_expand alone still lets the
+    // scheduler recycle the buffer.
+    if (std::getenv("MTMD_DUMP_DIR")) {
+        for (const char * nm : { "blocks_inp", "blocks_out" }) {
+            ggml_tensor * t = ggml_graph_get_tensor(gf, nm);
+            if (t) {
+                ggml_set_output(t);
+                ggml_build_forward_expand(gf, t);
+            }
+        }
+    }
 
     return gf;
 }

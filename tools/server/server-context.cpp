@@ -215,6 +215,15 @@ struct server_slot {
 
     server_prompt prompt;
 
+    // multimodal embedding accumulation: for pooling=none embedding tasks that contain
+    // media, the prompt is decoded in multiple phases (text prefix / image via mtmd /
+    // text suffix), each in its own llama_decode. llama only keeps embeddings for the
+    // most recent decode, so we capture per-token embeddings from every phase here (in
+    // sequence order) and emit the concatenation in send_embedding().
+    bool mtmd_embd_accumulate = false;
+    std::vector<std::vector<float>> mtmd_colbert_acc;
+    std::vector<std::vector<float>> mtmd_embd_acc;
+
     bool prompt_save(server_prompt_cache & prompt_cache) const {
         if (prompt.tokens.size() == 0) {
             return false;
@@ -701,14 +710,45 @@ struct server_slot {
             if (mbatch) {
                 float * embd = mtmd_batch_get_output_embd(mbatch.get(), chunk.get());
                 if (embd) {
-                    void * cb_data = spec;
+                    // for multimodal embedding tasks, capture per-token embeddings from every
+                    // image sub-batch decode; the server assembles the full-sequence multivector
+                    // across the text/image decode phases in mtmd_colbert_acc / mtmd_embd_acc
+                    struct mtmd_embd_capture {
+                        common_speculative * spec;
+                        server_slot * slot;
+                        llama_context * lctx;
+                        int32_t n_embd_out;
+                        bool capture;
+                    };
                     static auto cb = [](llama_batch batch, void * user_data) {
-                        common_speculative * spec = static_cast<common_speculative *>(user_data);
-                        if (!common_speculative_process(spec, batch)) {
+                        auto * c = static_cast<mtmd_embd_capture *>(user_data);
+                        if (!common_speculative_process(c->spec, batch)) {
                             return 1;
+                        }
+                        if (c->capture) {
+                            for (int i = 0; i < batch.n_tokens; ++i) {
+                                if (!batch.logits[i]) {
+                                    continue;
+                                }
+                                const float * colbert = llama_get_embeddings_colbert_ith(c->lctx, i);
+                                if (colbert != nullptr) {
+                                    c->slot->mtmd_colbert_acc.emplace_back(colbert, colbert + c->n_embd_out);
+                                }
+                                const float * embd_i = llama_get_embeddings_ith(c->lctx, i);
+                                if (embd_i != nullptr) {
+                                    c->slot->mtmd_embd_acc.emplace_back(embd_i, embd_i + c->n_embd_out);
+                                }
+                            }
                         }
                         return 0;
                     };
+                    mtmd_embd_capture cb_ctx { spec, this, ctx_tgt, llama_model_n_embd_out(llama_get_model(ctx_tgt)), mtmd_embd_accumulate };
+
+                    // embeddings must be enabled for the image decode itself; the decode section
+                    // only sets this flag later (after process_mtmd_chunk has already run)
+                    if (mtmd_embd_accumulate) {
+                        llama_set_embeddings(ctx_tgt, true);
+                    }
 
                     llama_pos new_n_past; // unused for now
                     res = mtmd_helper_decode_image_chunk(
@@ -720,8 +760,9 @@ struct server_slot {
                         id,
                         llama_n_batch(ctx_tgt),
                         &new_n_past,
+                        mtmd_embd_accumulate, // request_embd
                         cb,
-                        cb_data
+                        &cb_ctx
                     );
                     if (res != 0) {
                         SLT_ERR(*this, "failed to decode mtmd chunk, idx = %zu, res = %d\n", idx, res);
@@ -1792,6 +1833,11 @@ private:
 
         slot.task = std::make_unique<const server_task>(std::move(task));
 
+        // (re)start multimodal embedding accumulation for this task
+        slot.mtmd_embd_accumulate = slot.task->need_embd() && slot.task->tokens.has_media();
+        slot.mtmd_colbert_acc.clear();
+        slot.mtmd_embd_acc.clear();
+
         slot.state = slot.task->is_child()
             ? SLOT_STATE_WAIT_OTHER // wait for the parent to process prompt
             : SLOT_STATE_STARTED;
@@ -2140,6 +2186,18 @@ private:
         res->index     = slot.task->index;
         res->n_tokens  = slot.task->n_tokens();
         res->res_type  = slot.task->params.res_type;
+
+        // multimodal embedding tasks accumulate per-token embeddings across the separate
+        // text/image decode phases (see decode() and process_mtmd_chunk); emit the full
+        // assembled sequence here instead of reading only the final batch view
+        if (!slot.mtmd_colbert_acc.empty()) {
+            res->n_tokens          = (int32_t) slot.mtmd_colbert_acc.size();
+            res->colbert_embedding = slot.mtmd_colbert_acc;
+            res->embedding         = slot.mtmd_embd_acc;
+            SLT_DBG(slot, "sending accumulated multimodal embeddings, n_tokens = %d\n", res->n_tokens);
+            queue_results.send(std::move(res));
+            return;
+        }
 
         const int n_embd_out = llama_model_n_embd_out(model_tgt);
 
@@ -3687,6 +3745,31 @@ private:
 
             // TODO: handle error
             throw std::runtime_error("failed to process speculative batch");
+        }
+
+        // multimodal embedding accumulation: capture per-token embeddings for the text tokens
+        // decoded here (image tokens are captured in process_mtmd_chunk's post-decode callback).
+        // Appended in decode order, the two phases form the full-sequence multivector, which is
+        // emitted as one result in send_embedding().
+        {
+            const int n_embd_out = llama_model_n_embd_out(model_tgt);
+            for (int i = 0; i < batch_view.n_tokens; ++i) {
+                if (!batch_view.logits[i]) {
+                    continue;
+                }
+                server_slot * slot = get_slot_by_id(batch_view.seq_id[i][0]);
+                if (slot == nullptr || !slot->mtmd_embd_accumulate) {
+                    continue;
+                }
+                const float * colbert = llama_get_embeddings_colbert_ith(ctx_tgt, i);
+                if (colbert != nullptr) {
+                    slot->mtmd_colbert_acc.emplace_back(colbert, colbert + n_embd_out);
+                }
+                const float * embd_i = llama_get_embeddings_ith(ctx_tgt, i);
+                if (embd_i != nullptr) {
+                    slot->mtmd_embd_acc.emplace_back(embd_i, embd_i + n_embd_out);
+                }
+            }
         }
 
         // handle `n_cmpl > 1` tasks - when the main prompt is processed, activate all child tasks too

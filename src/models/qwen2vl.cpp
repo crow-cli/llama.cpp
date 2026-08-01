@@ -19,6 +19,12 @@ void llama_model_qwen2vl::load_arch_tensors(llama_model_loader &) {
         output = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), {n_embd, n_vocab}, TENSOR_DUPLICATED);
     }
 
+    // ColQwen2/ColPali ColBERT projection head (converter maps custom_text_proj -> dense_2).
+    // Present only for late-interaction embedding GGUFs; the generic build_dense_out stage
+    // projects the per-token decoder hidden states and L2-normalizes them into t_embd_colbert.
+    dense_2_out_layers   = create_tensor(tn(LLM_TENSOR_DENSE_2_OUT, "weight"), {n_embd, hparams.n_embd_out()}, TENSOR_NOT_REQUIRED);
+    dense_2_out_layers_b = create_tensor(tn(LLM_TENSOR_DENSE_2_OUT, "bias"),   {hparams.n_embd_out()},          TENSOR_NOT_REQUIRED);
+
     for (int i = 0; i < n_layer; ++i) {
         auto & layer = layers[i];
 
