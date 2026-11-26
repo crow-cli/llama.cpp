@@ -3530,6 +3530,38 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_DEBUG}).set_env("LLAMA_ARG_EMBEDDINGS"));
     add_opt(common_arg(
+        {"--loopcd"},
+        string_format("enable LoopCD contrastive decoding against an earlier loop pass (inkling2_loop models only) (default: %s)", params.loopcd ? "enabled" : "disabled"),
+        [](common_params & params) {
+            params.loopcd = true;
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_LOOPCD"));
+    add_opt(common_arg(
+        {"--loopcd-pass"}, "N",
+        string_format("LoopCD amateur pass, 1-based, must be less than the number of loop passes (default: %u)", params.loopcd_pass),
+        [](common_params & params, const std::string & value) {
+            params.loopcd_pass = std::stoul(value);
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_LOOPCD_PASS"));
+    add_opt(common_arg(
+        {"--loopcd-lambda"}, "F",
+        string_format("LoopCD contrastive strength (default: %.2f)", (double) params.loopcd_lambda),
+        [](common_params & params, const std::string & value) {
+            params.loopcd_lambda = std::stof(value);
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_LOOPCD_LAMBDA"));
+    add_opt(common_arg(
+        {"--loopcd-alpha"}, "F",
+        string_format("LoopCD plausibility threshold, fraction of expert max probability (default: %.2f)", (double) params.loopcd_alpha),
+        [](common_params & params, const std::string & value) {
+            const float alpha = std::stof(value);
+            if (alpha <= 0.0f || alpha > 1.0f) {
+                throw std::invalid_argument("invalid value");
+            }
+            params.loopcd_alpha = alpha;
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_LOOPCD_ALPHA"));
+    add_opt(common_arg(
         {"--rerank", "--reranking"},
         string_format("enable reranking endpoint on server (default: %s)", "disabled"),
         [](common_params & params) {

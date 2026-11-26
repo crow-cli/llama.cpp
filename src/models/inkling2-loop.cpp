@@ -85,6 +85,10 @@ llama_model_inkling2_loop::graph::graph(const llm_graph_params & params) : llama
     // every pass starts from the prelude output
     auto * prelude = cur;
     const auto prelude_blocks = blocks;
+    ggml_tensor * amateur = nullptr;
+    if (cparams.loopcd && (cparams.loopcd_pass == 0 || cparams.loopcd_pass >= m.n_passes)) {
+        throw std::runtime_error(format("inkling2_loop: loopcd pass %u must be in [1, %u)", cparams.loopcd_pass, m.n_passes));
+    }
     for (uint32_t pass = 0; pass < m.n_passes; ++pass) {
         // the bank of the previous pass: its blocks after the first core block, and its output
         std::vector<ggml_tensor *> bank;
@@ -104,10 +108,31 @@ llama_model_inkling2_loop::graph::graph(const llm_graph_params & params) : llama
             const auto & loop = m.loop_layers[ip - start];
             cur = build_layer(il, ip, cur, blocks, mix(bank, bank_out, loop.msg_query), &loop);
         }
+        if (cparams.loopcd && pass + 1 == cparams.loopcd_pass) {
+            amateur = cur;
+        }
     }
 
     for (int il = end; il < m.n_phys; ++il) {
         cur = build_layer(il, il, cur, blocks);
     }
     build_output(cur, blocks);
+
+    // LoopCD: amateur logits from an earlier pass, skipping the final residual mix
+    if (amateur) {
+        ggml_tensor * a = ggml_reshape_2d(ctx0, amateur, n_embd, n_tokens);
+        a = build_norm(a, model.output_norm, nullptr, LLM_NORM_RMS, -1);
+        if (inp_out_ids) {
+            a = ggml_get_rows(ctx0, a, inp_out_ids);
+        }
+        a = build_lora_mm(model.output, a);
+        ggml_prec_set_acc(a, GGML_PREC_F32);
+        if (hparams.f_final_logit_softcapping != 0.0f) {
+            const float cap = hparams.f_final_logit_softcapping;
+            a = ggml_scale(ctx0, ggml_tanh(ctx0, ggml_scale(ctx0, a, 1.0f/cap)), cap);
+        }
+        a = ggml_cont(ctx0, ggml_view_2d(ctx0, a, hparams.n_vocab_unpadded, a->ne[1], a->nb[1], 0));
+        cb(a, "result_output_loopcd", -1);
+        res->t_logits_loopcd = a;
+    }
 }
