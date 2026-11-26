@@ -33,6 +33,10 @@ struct llama_cparams {
     float yarn_beta_slow;
 
     bool embeddings;
+    bool loopcd;                  // LoopCD: contrastive decoding vs an earlier loop pass (inkling2_loop)
+    uint32_t loopcd_pass;         // amateur pass, 1-based, must be < n_passes
+    float loopcd_lambda;          // contrastive strength
+    float loopcd_alpha;           // plausibility threshold (fraction of expert max prob)
     bool embeddings_nextn;        // also extract the hidden state before the final output norm
     bool embeddings_nextn_masked; // extract for only rows where batch.logits != 0
     bool causal_attn;

@@ -616,6 +616,11 @@ struct common_params {
     bool swa_full          = false; // use full-size SWA cache (https://github.com/ggml-org/llama.cpp/pull/13194#issuecomment-2868343055)
     bool kv_unified        = false; // enable unified KV cache
 
+    bool     loopcd        = false; // LoopCD: contrastive decoding vs an earlier loop pass (inkling2_loop)
+    uint32_t loopcd_pass   = 1;     // amateur pass, 1-based, must be < number of loop passes
+    float    loopcd_lambda = 0.3f;  // contrastive strength
+    float    loopcd_alpha  = 0.1f;  // plausibility threshold (fraction of expert max prob)
+
     bool input_prefix_bos  = false; // prefix BOS to user inputs, preceding input_prefix
     bool verbose_prompt    = false; // print prompt tokens before generation
     bool display_prompt    = true;  // print prompt before generation

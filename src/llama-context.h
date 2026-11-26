@@ -350,6 +350,10 @@ private:
 
     // decode output (2-dimensional array: [n_outputs][n_vocab])
     buffer_view<float> logits = {nullptr, 0};
+    buffer_view<float> logits_loopcd = {nullptr, 0}; // LoopCD amateur logits
+    bool    loopcd_pending = false;
+    int64_t loopcd_rows    = 0;
+    void    loopcd_blend();
 
     // embeddings output (2-dimensional array: [n_outputs][n_embd])
     // populated only when pooling_type == LLAMA_POOLING_TYPE_NONE

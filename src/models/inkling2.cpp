@@ -361,6 +361,12 @@ llama_model_inkling2::graph::graph(const llm_graph_params & params) : llm_graph_
     std::vector<ggml_tensor *> bank;
     ggml_tensor *              bank_last = nullptr;
 
+    // LoopCD: amateur logits from an earlier loop pass
+    ggml_tensor * amateur = nullptr;
+    if (cparams.loopcd && (hparams.loop_n_pass < 2 || cparams.loopcd_pass == 0 || cparams.loopcd_pass >= hparams.loop_n_pass)) {
+        throw std::runtime_error(format("inkling2: loopcd pass %u must be in [1, %u)", cparams.loopcd_pass, hparams.loop_n_pass));
+    }
+
     for (int il = 0; il < n_layer; ++il) {
         const auto & layer = model.layers[il];
         const int    ip    = hparams.loop_layer(il);
@@ -379,6 +385,9 @@ llama_model_inkling2::graph::graph(const llm_graph_params & params) : llm_graph_
                     bank_last = cur;
                     blocks    = prelude_blocks;
                     cur       = prelude_cur;
+                    if (cparams.loopcd && pass == (int) cparams.loopcd_pass) {
+                        amateur = bank_last;
+                    }
                 }
             }
 
@@ -667,4 +676,22 @@ llama_model_inkling2::graph::graph(const llm_graph_params & params) : llm_graph_
 
     cb(cur, "result_output", -1);
     res->t_logits = cur;
+
+    // LoopCD amateur head: earlier-pass hidden -> norm -> lm_head -> softcap, no final residual mix
+    if (amateur) {
+        ggml_tensor * a = ggml_reshape_2d(ctx0, amateur, n_embd, n_tokens);
+        a = build_norm(a, model.output_norm, nullptr, LLM_NORM_RMS, -1);
+        if (inp_out_ids) {
+            a = ggml_get_rows(ctx0, a, inp_out_ids);
+        }
+        a = build_lora_mm(model.output, a);
+        ggml_prec_set_acc(a, GGML_PREC_F32);
+        if (hparams.f_final_logit_softcapping != 0.0f) {
+            const float cap = hparams.f_final_logit_softcapping;
+            a = ggml_scale(ctx0, ggml_tanh(ctx0, ggml_scale(ctx0, a, 1.0f/cap)), cap);
+        }
+        a = ggml_cont(ctx0, ggml_view_2d(ctx0, a, hparams.n_vocab_unpadded, a->ne[1], a->nb[1], 0));
+        cb(a, "result_output_loopcd", -1);
+        res->t_logits_loopcd = a;
+    }
 }

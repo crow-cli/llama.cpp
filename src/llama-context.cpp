@@ -203,6 +203,10 @@ llama_context::llama_context(
     cparams.yarn_beta_fast          = params.yarn_beta_fast   >= 0.0f ? params.yarn_beta_fast   : hparams.yarn_beta_fast;
     cparams.yarn_beta_slow          = params.yarn_beta_slow   >= 0.0f ? params.yarn_beta_slow   : hparams.yarn_beta_slow;
     cparams.embeddings              = params.embeddings;
+    cparams.loopcd                  = params.loopcd;
+    cparams.loopcd_pass             = params.loopcd_pass;
+    cparams.loopcd_lambda           = params.loopcd_lambda;
+    cparams.loopcd_alpha            = params.loopcd_alpha;
     cparams.embeddings_nextn        = false;
     cparams.embeddings_nextn_masked = false;
     cparams.offload_kqv             = params.offload_kqv;
@@ -1001,6 +1005,8 @@ void llama_context::synchronize() {
     }
 
     ggml_backend_sched_synchronize(sched.get());
+
+    loopcd_blend();
 
     // FIXME: if multiple single tokens are evaluated without a synchronization,
     // the stats will be added to the prompt evaluation stats
@@ -2036,6 +2042,15 @@ int llama_context::encode(const llama_batch_ext & batch_inp) {
         GGML_ASSERT(logits.data != nullptr);
 
         ggml_backend_tensor_get_async(backend_res, t_logits, logits.data, 0, n_outputs*n_vocab*sizeof(float));
+
+        auto * t_logits_loopcd = res->get_logits_loopcd();
+        if (t_logits_loopcd && logits_loopcd.data) {
+            ggml_backend_t backend_a = ggml_backend_sched_get_tensor_backend(sched.get(), t_logits_loopcd);
+            GGML_ASSERT(backend_a != nullptr);
+            ggml_backend_tensor_get_async(backend_a, t_logits_loopcd, logits_loopcd.data, 0, n_outputs*n_vocab*sizeof(float));
+            loopcd_pending = true;
+            loopcd_rows    = n_outputs;
+        }
     }
 
     // extract embeddings
@@ -2354,6 +2369,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp, llm_graph_type gtyp
     }
 
     int64_t n_outputs_prev = 0;
+    loopcd_pending = false;
+    loopcd_rows    = 0;
     int64_t n_tokens_prev  = 0;
 
     // ordering for the layer input device buffer
@@ -2469,6 +2486,16 @@ int llama_context::decode(const llama_batch_ext & batch_inp, llm_graph_type gtyp
                 GGML_ASSERT( n_outputs_prev + n_outputs <= n_outputs_all);
                 GGML_ASSERT((n_outputs_prev + n_outputs)*n_vocab <= (int64_t) logits.size);
                 ggml_backend_tensor_get_async(backend_res, t_logits, logits_out, 0, n_outputs*n_vocab*sizeof(float));
+            }
+
+            auto * t_logits_loopcd = res->get_logits_loopcd();
+            if (t_logits_loopcd && logits_loopcd.data && n_outputs) {
+                ggml_backend_t backend_a = ggml_backend_sched_get_tensor_backend(sched.get(), t_logits_loopcd);
+                GGML_ASSERT(backend_a != nullptr);
+                ggml_backend_tensor_get_async(backend_a, t_logits_loopcd,
+                        logits_loopcd.data + n_outputs_prev*n_vocab, 0, n_outputs*n_vocab*sizeof(float));
+                loopcd_pending = true;
+                loopcd_rows   += n_outputs;
             }
         }
 
@@ -2726,6 +2753,7 @@ uint32_t llama_context::output_reserve(int32_t n_outputs) {
     size_t embd_layer_inp_float_count = 0;
 
     logits.size     = has_logits     ? n_vocab*n_outputs_max     : 0;
+    logits_loopcd.size = (has_logits && cparams.loopcd) ? n_vocab*n_outputs_max : 0;
     embd.size       = has_embd       ? n_embd_out*n_outputs_max  : 0;
     embd_nextn.size = has_embd_nextn ? n_embd_out*n_outputs_max  : 0;
 
@@ -2755,7 +2783,7 @@ uint32_t llama_context::output_reserve(int32_t n_outputs) {
 
     const size_t prev_size = buf_output ? ggml_backend_buffer_get_size(buf_output.get()) : 0;
     const size_t new_size  =
-        (logits.size + embd.size + embd_nextn.size + embd_layer_inp_float_count + backend_float_count) * sizeof(float) +
+        (logits.size + logits_loopcd.size + embd.size + embd_nextn.size + embd_layer_inp_float_count + backend_float_count) * sizeof(float) +
         (                                                                         backend_token_count) * sizeof(llama_token);
 
     // alloc only when more than the current capacity is required
@@ -2771,6 +2799,8 @@ uint32_t llama_context::output_reserve(int32_t n_outputs) {
             // TODO: not needed?
             buf_output = nullptr;
             logits.data = nullptr;
+            logits_loopcd.data = nullptr;
+            loopcd_pending = false;
             embd.data = nullptr;
             embd_nextn.data = nullptr;
             for (auto & layer_inp : embd_layer_inp) {
@@ -2800,6 +2830,9 @@ uint32_t llama_context::output_reserve(int32_t n_outputs) {
 
     logits = has_logits ? buffer_view<float>{output_base, logits.size} : buffer_view<float>{nullptr, 0};
     offset += logits.size * sizeof(float);
+
+    logits_loopcd = logits_loopcd.size ? buffer_view<float>{(float *) (base + offset), logits_loopcd.size} : buffer_view<float>{nullptr, 0};
+    offset += logits_loopcd.size * sizeof(float);
 
     embd = has_embd ? buffer_view<float>{(float *) (base + offset), embd.size} : buffer_view<float>{nullptr, 0};
     offset += embd.size * sizeof(float);
@@ -2896,6 +2929,51 @@ bool llama_context::extract_layer_inputs(const llm_graph_result * res, size_t to
         extracted = true;
     }
     return extracted;
+}
+
+// LoopCD (arXiv 2609.24196 / 2610.02185): blend expert logits with the amateur
+// (earlier loop pass) logits in log space, masked to the expert-plausible set.
+// Runs once per decode, after compute sync, before any logits consumer sees them.
+void llama_context::loopcd_blend() {
+    if (!loopcd_pending) {
+        return;
+    }
+    loopcd_pending = false;
+
+    if (!logits.data || !logits_loopcd.data || loopcd_rows <= 0) {
+        return;
+    }
+
+    const int64_t nv = model.vocab.n_tokens();
+    const float lambda    = cparams.loopcd_lambda;
+    const float log_alpha = logf(cparams.loopcd_alpha);
+
+    for (int64_t r = 0; r < loopcd_rows; ++r) {
+        float       * e = logits.data       + r*nv;
+        const float * a = logits_loopcd.data + r*nv;
+
+        float max_e = -INFINITY;
+        float max_a = -INFINITY;
+        for (int64_t i = 0; i < nv; ++i) {
+            max_e = std::max(max_e, e[i]);
+            max_a = std::max(max_a, a[i]);
+        }
+
+        double se = 0.0;
+        double sa = 0.0;
+        for (int64_t i = 0; i < nv; ++i) {
+            se += expf(e[i] - max_e);
+            sa += expf(a[i] - max_a);
+        }
+
+        const float lse_e = max_e + logf((float) se);
+        const float lse_a = max_a + logf((float) sa);
+        const float thr   = max_e + log_alpha;
+
+        for (int64_t i = 0; i < nv; ++i) {
+            e[i] = e[i] < thr ? -INFINITY : (e[i] - lse_e) - lambda*(a[i] - lse_a);
+        }
+    }
 }
 
 void llama_context::output_reorder() {
@@ -4504,6 +4582,9 @@ llama_context_params llama_context_default_params() {
         /*.type_v                      =*/ GGML_TYPE_F16,
         /*.moe_cache_size              =*/ 0,
         /*.moe_cache_cpu_share         =*/ 0.0f,
+        /*.loopcd_pass                 =*/ 1,
+        /*.loopcd_lambda               =*/ 0.3f,
+        /*.loopcd_alpha                =*/ 0.1f,
         /*.abort_callback              =*/ nullptr,
         /*.abort_callback_data         =*/ nullptr,
         /*.embeddings                  =*/ false,
@@ -4512,6 +4593,7 @@ llama_context_params llama_context_default_params() {
         /*.op_offload                  =*/ true,
         /*.swa_full                    =*/ true,
         /*.kv_unified                  =*/ false,
+        /*.loopcd                      =*/ false,
         /*.sampler                     =*/ nullptr,
         /*.n_sampler                   =*/ 0,
         /*.ctx_other                   =*/ nullptr,
