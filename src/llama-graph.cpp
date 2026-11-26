@@ -4744,6 +4744,9 @@ void llm_graph_context::build_logits() const {
     if (res->t_logits != nullptr) {
         ggml_build_forward_expand(gf, res->t_logits);
     }
+    if (res->t_logits_loopcd != nullptr) {
+        ggml_build_forward_expand(gf, res->t_logits_loopcd);
+    }
 }
 
 void llm_graph_context::build_layer_inp_dev() const {
