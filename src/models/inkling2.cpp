@@ -366,8 +366,19 @@ llama_model_inkling2::graph::graph(const llm_graph_params & params) : llm_graph_
     if (cparams.loopcd && (hparams.loop_n_pass < 2 || cparams.loopcd_pass == 0 || cparams.loopcd_pass >= hparams.loop_n_pass)) {
         throw std::runtime_error(format("inkling2: loopcd pass %u must be in [1, %u)", cparams.loopcd_pass, hparams.loop_n_pass));
     }
+    if (cparams.loopcd && cparams.mol_hybrid) {
+        throw std::runtime_error("inkling2: --loopcd and --mol-hybrid are mutually exclusive");
+    }
+
+    // MoL-Hybrid: decode tokens skip the final core pass; prefill keeps all passes
+    const bool hybrid = cparams.mol_hybrid && hparams.loop_n_pass > 1 && n_tokens == 1;
+    const int  hybrid_skip_begin = (int) (hparams.loop_core_start + (hparams.loop_n_pass - 1)*n_loop_core);
+    const int  hybrid_skip_end   = (int) (hparams.loop_core_start + hparams.loop_n_pass*n_loop_core);
 
     for (int il = 0; il < n_layer; ++il) {
+        if (hybrid && il >= hybrid_skip_begin && il < hybrid_skip_end) {
+            continue;
+        }
         const auto & layer = model.layers[il];
         const int    ip    = hparams.loop_layer(il);
 

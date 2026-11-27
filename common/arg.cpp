@@ -3546,6 +3546,13 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_DEBUG}).set_env("LLAMA_ARG_EMBEDDINGS"));
     add_opt(common_arg(
+        {"--mol-hybrid"},
+        string_format("MoL-Hybrid: full-pass prefill, single-pass decode for looped models (inkling2 only) (default: %s)", params.mol_hybrid ? "enabled" : "disabled"),
+        [](common_params & params) {
+            params.mol_hybrid = true;
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_MOL_HYBRID"));
+    add_opt(common_arg(
         {"--loopcd"},
         string_format("enable LoopCD contrastive decoding against an earlier loop pass (inkling2_loop models only) (default: %s)", params.loopcd ? "enabled" : "disabled"),
         [](common_params & params) {

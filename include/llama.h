@@ -436,6 +436,7 @@ extern "C" {
                           // try to disable when n_seq_max > 1 for improved performance when the sequences do not share a large prefix
                           // ref: https://github.com/ggml-org/llama.cpp/pull/14363
         bool loopcd;      // LoopCD contrastive decoding against an earlier loop pass (inkling2_loop only)
+        bool mol_hybrid;  // MoL-Hybrid: full-pass prefill, single-pass decode (inkling2 loop only)
 
         // [EXPERIMENTAL]
         // backend sampler chain configuration (make sure the caller keeps the sampler chains alive)

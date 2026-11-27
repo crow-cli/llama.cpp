@@ -1782,6 +1782,10 @@ struct llama_context_params common_context_params_to_llama(const common_params &
     cparams.op_offload        = !params.no_op_offload;
     cparams.swa_full          = params.swa_full;
     cparams.kv_unified        = params.kv_unified;
+    cparams.mol_hybrid        = params.mol_hybrid;
+    if (params.mol_hybrid) {
+        LLAMA_LOG_WARN("%s: --mol-hybrid is EXPERIMENTAL: zero-shot pass-skipping degrades quality; trained distillation required\n", __func__);
+    }
     cparams.loopcd            = params.loopcd;
     cparams.loopcd_pass       = params.loopcd_pass;
     cparams.loopcd_lambda     = params.loopcd_lambda;

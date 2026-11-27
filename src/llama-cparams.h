@@ -33,6 +33,7 @@ struct llama_cparams {
     float yarn_beta_slow;
 
     bool embeddings;
+    bool mol_hybrid;              // MoL-Hybrid: 3-pass prefill, 1-pass decode (inkling2 loop)
     bool loopcd;                  // LoopCD: contrastive decoding vs an earlier loop pass (inkling2_loop)
     uint32_t loopcd_pass;         // amateur pass, 1-based, must be < n_passes
     float loopcd_lambda;          // contrastive strength

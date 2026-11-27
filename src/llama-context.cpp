@@ -203,6 +203,7 @@ llama_context::llama_context(
     cparams.yarn_beta_fast          = params.yarn_beta_fast   >= 0.0f ? params.yarn_beta_fast   : hparams.yarn_beta_fast;
     cparams.yarn_beta_slow          = params.yarn_beta_slow   >= 0.0f ? params.yarn_beta_slow   : hparams.yarn_beta_slow;
     cparams.embeddings              = params.embeddings;
+    cparams.mol_hybrid              = params.mol_hybrid;
     cparams.loopcd                  = params.loopcd;
     cparams.loopcd_pass             = params.loopcd_pass;
     cparams.loopcd_lambda           = params.loopcd_lambda;
@@ -4594,6 +4595,7 @@ llama_context_params llama_context_default_params() {
         /*.swa_full                    =*/ true,
         /*.kv_unified                  =*/ false,
         /*.loopcd                      =*/ false,
+        /*.mol_hybrid                  =*/ false,
         /*.sampler                     =*/ nullptr,
         /*.n_sampler                   =*/ 0,
         /*.ctx_other                   =*/ nullptr,

@@ -616,6 +616,7 @@ struct common_params {
     bool swa_full          = false; // use full-size SWA cache (https://github.com/ggml-org/llama.cpp/pull/13194#issuecomment-2868343055)
     bool kv_unified        = false; // enable unified KV cache
 
+    bool     mol_hybrid    = false; // MoL-Hybrid: full-pass prefill, single-pass decode (inkling2 loop)
     bool     loopcd        = false; // LoopCD: contrastive decoding vs an earlier loop pass (inkling2_loop)
     uint32_t loopcd_pass   = 1;     // amateur pass, 1-based, must be < number of loop passes
     float    loopcd_lambda = 0.3f;  // contrastive strength
