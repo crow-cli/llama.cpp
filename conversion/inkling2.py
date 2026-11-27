@@ -117,6 +117,59 @@ def _set_inkling2_vocab(model: TextModel):
     special.add_to_gguf(model.gguf_writer)
 
 
+# transformers-native names (convert_inkling2_to_hf.py) -> checkpoint names the tensor map expects
+_HF_LAYER_INV = {
+    "input_layernorm.weight": "attn_norm.weight",
+    "post_attention_layernorm.weight": "mlp_norm.weight",
+    "post_attention_convolution.conv1d.weight": "attn_sconv.weight",
+    "post_mlp_convolution.conv1d.weight": "mlp_sconv.weight",
+    "self_attn.q_proj.linear.weight": "attn.wq_du.weight",
+    "self_attn.k_proj.linear.weight": "attn.wk_dv.weight",
+    "self_attn.v_proj.linear.weight": "attn.wv_dv.weight",
+    "self_attn.o_proj.linear.weight": "attn.wo_ud.weight",
+    "self_attn.o_proj.gate_proj.weight": "attn.gate_attn.weight",
+    "self_attn.sink_proj.weight": "attn.attn_sink_proj.weight",
+    "self_attn.q_proj.norm.scale": "attn.q_l2_clip.scale",
+    "self_attn.relative_position_bias.norm.scale": "attn.rel_l2_clip.scale",
+    "self_attn.relative_position_bias.proj": "attn.rel_logits_proj.proj",
+    "self_attn.relative_position_bias.linear.weight": "attn.wr_du.weight",
+    "self_attn.k_proj.sconv.conv1d.weight": "attn.k_sconv.weight",
+    "self_attn.v_proj.sconv.conv1d.weight": "attn.v_sconv.weight",
+    "self_attn.k_proj.sconv.static_weight": "attn.k_sconv.static_w",
+    "self_attn.v_proj.sconv.static_weight": "attn.v_sconv.static_w",
+    "self_attn.k_proj.sconv.weight_proj.weight": "attn.k_sconv.weight_proj",
+    "self_attn.v_proj.sconv.weight_proj.weight": "attn.v_sconv.weight_proj",
+    "q_input_layernorm.weight": "q_input_norm.weight",
+    "k_input_layernorm.weight": "k_input_norm.weight",
+    "v_input_layernorm.weight": "v_input_norm.weight",
+}
+_HF_CTRL_KIND = {"q": "attn", "k": "k", "v": "v", "mlp": "mlp"}
+_HF_CTRL_PART = {"down_proj": "down", "forget_gate_proj": "forget", "message_gate_proj": "gain"}
+_HF_ROOT_INV = {
+    "model.embed_tokens.weight": "model.embed.weight",
+    "model.embed_tokens.embed_norm.weight": "model.embed_norm.weight",
+    "model.final_input.query": "model.attn_res.output_query",
+    "lm_head.weight": "model.unembed.weight",
+}
+
+
+def _hf_native_to_internal(name: str) -> str:
+    if name in _HF_ROOT_INV:
+        return _HF_ROOT_INV[name]
+    m = re.match(r"model\.layers\.(\d+)\.(.*)", name)
+    if not m:
+        return name
+    bid, suf = m[1], m[2]
+    if suf in _HF_LAYER_INV:
+        return f"model.layers.{bid}.{_HF_LAYER_INV[suf]}"
+    cm = re.match(r"(q|k|v|mlp)_message_gate\.(down_proj|forget_gate_proj|message_gate_proj)\.weight", suf)
+    if cm:
+        return f"model.layers.{bid}.controllers.{_HF_CTRL_KIND[cm[1]]}.{_HF_CTRL_PART[cm[2]]}_weight"
+    if suf == "mlp_input.query":
+        return f"model.attn_res.mlp_queries.{bid}"
+    return name
+
+
 @ModelBase.register("Inkling2ForConditionalGeneration", "Inkling2ForCausalLM")
 @ModelBase.example("thinkingmachines/Inkling-2-Small")
 class Inkling2Model(TextModel):
@@ -124,6 +177,7 @@ class Inkling2Model(TextModel):
 
     def __init__(self, dir_model: Path, *args, **kwargs):
         self._expert_quant: dict[str, dict] = {}
+        self._hf_concat_experts: set[str] = set()
         self._packed_experts: dict[str, gguf.LazyChunkedTensor] = {}
         # INKLING2_NVFP4_NATIVE=1 keeps NVFP4 experts as GGML NVFP4 with a per-expert scale
         self._native_nvfp4 = os.environ.get("INKLING2_NVFP4_NATIVE", "0") == "1"
@@ -167,6 +221,25 @@ class Inkling2Model(TextModel):
             self.visits = list(range(start)) + list(range(start, end)) * passes + list(range(end, self.block_count))
 
     def dequant_model(self):
+        # transformers-native checkpoints stack the cross-pass queries as [n, 4, d]; split them back
+        msg = self.model_tensors.pop("model.message_input.query", None)
+        if msg is not None:
+            def _cross(msg, a, b):
+                t = msg()
+                out = torch.empty((t.shape[0] * 2, t.shape[2]), dtype=t.dtype)
+                out[0::2] = t[:, a]
+                out[1::2] = t[:, b]
+                return out
+            self.model_tensors["model.middle_cycle_cross_pass_queries"] = partial(_cross, msg, 0, 3)
+            self.model_tensors["model.middle_cycle_cross_pass_kv_queries"] = partial(_cross, msg, 1, 2)
+        # transformers-native experts are already [gate; up] concatenated; alias to the packed names
+        for name in list(self.model_tensors):
+            if name.endswith(".mlp.experts.gate_up_proj"):
+                new = name.replace(".gate_up_proj", ".w13_weight")
+                self.model_tensors[new] = self.model_tensors.pop(name)
+                self._hf_concat_experts.add(new)
+            elif name.endswith(".mlp.experts.down_proj"):
+                self.model_tensors[name.replace(".down_proj", ".w2_weight")] = self.model_tensors.pop(name)
         for name in list(self.model_tensors):
             if not name.endswith((".w13_weight", ".w2_weight")):
                 continue
@@ -286,6 +359,7 @@ class Inkling2Model(TextModel):
         name = re.sub(r"attn_res\.attn_queries\.(\d+)", lambda m: f"layers.{int(m[1]) + 1}.attention_input.query", name)
         # the table maps a module, not its bias: gate.weight is the router, gate.bias the score correction
         name = name.replace("mlp.gate.bias", "mlp.gate.e_score_correction_bias")
+        name = _hf_native_to_internal(name)
         return name, gen
 
     def get_vocab_base(self):
@@ -355,8 +429,9 @@ class Inkling2Model(TextModel):
             yield self.map_tensor_name(target, try_suffixes=()) + ".weight", cast("Tensor", self._packed_experts[name])
             return
         if name.endswith(".w13_weight"):
-            shape = data_torch.shape
-            data_torch = data_torch.reshape(shape[0], shape[1] // 2, 2, shape[2]).transpose(1, 2).reshape(shape)
+            if name not in self._hf_concat_experts:
+                shape = data_torch.shape
+                data_torch = data_torch.reshape(shape[0], shape[1] // 2, 2, shape[2]).transpose(1, 2).reshape(shape)
             name = name.replace(".w13_weight", ".gate_up_proj")
         name = name.replace(".w2_weight", ".down_proj")
         for static, conv in ((".static_weight", ".conv1d.weight"), (".static_w", ".weight")):

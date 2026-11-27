@@ -1,5 +1,7 @@
 build/
 build-unsloth/
+__pycache__/
+*.pyc
 *.o
 *.so
 *.so.*
