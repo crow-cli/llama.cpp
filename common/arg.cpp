@@ -3585,6 +3585,20 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_LOOPCD_ALPHA"));
     add_opt(common_arg(
+        {"--loopcd-omega"}, "F",
+        string_format("LoopCD-Hidden extrapolation strength for looped qwen4exp (default: %.2f, 0 = unguided loop)", (double) params.loopcd_omega),
+        [](common_params & params, const std::string & value) {
+            params.loopcd_omega = std::stof(value);
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_LOOPCD_OMEGA"));
+    add_opt(common_arg(
+        {"--loopcd-ref"}, "N",
+        string_format("LoopCD-Hidden reference pass: 0 = first, 1 = penultimate (default: %u)", params.loopcd_ref),
+        [](common_params & params, const std::string & value) {
+            params.loopcd_ref = std::stoul(value);
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_LOOPCD_REF"));
+    add_opt(common_arg(
         {"--rerank", "--reranking"},
         string_format("enable reranking endpoint on server (default: %s)", "disabled"),
         [](common_params & params) {

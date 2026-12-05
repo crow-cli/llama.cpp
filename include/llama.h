@@ -417,6 +417,8 @@ extern "C" {
         uint32_t loopcd_pass;   // LoopCD amateur pass (1-based, inkling2_loop only)
         float    loopcd_lambda; // LoopCD contrastive strength
         float    loopcd_alpha;  // LoopCD plausibility threshold
+        float    loopcd_omega;  // LoopCD-Hidden extrapolation strength (qwen4exp loop; 0 = unguided)
+        uint32_t loopcd_ref;    // LoopCD-Hidden reference: 0 = first pass, 1 = penultimate pass
 
         // Abort callback
         // if it returns true, execution of llama_decode() will be aborted

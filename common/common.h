@@ -621,6 +621,8 @@ struct common_params {
     uint32_t loopcd_pass   = 1;     // amateur pass, 1-based, must be < number of loop passes
     float    loopcd_lambda = 0.3f;  // contrastive strength
     float    loopcd_alpha  = 0.1f;  // plausibility threshold (fraction of expert max prob)
+    float    loopcd_omega  = 0.15f; // LoopCD-Hidden extrapolation strength (qwen4exp loop; 0 = unguided)
+    uint32_t loopcd_ref    = 0;     // LoopCD-Hidden reference: 0 = first pass, 1 = penultimate
 
     bool input_prefix_bos  = false; // prefix BOS to user inputs, preceding input_prefix
     bool verbose_prompt    = false; // print prompt tokens before generation

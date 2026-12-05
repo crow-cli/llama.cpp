@@ -2983,6 +2983,12 @@ struct llama_model_qwen4exp : public llama_model_base {
                     ggml_tensor * inject,
                             int   il);
 
+        // LoopCD loop bridges (looped Qwen4): per-stream rms matching + entry/mixer/hidden extrapolation
+        ggml_tensor * build_rms_match(ggml_tensor * src, ggml_tensor * ref, int il);
+        ggml_tensor * build_loop_entry(ggml_tensor * anchor, ggml_tensor * s_prev, int p);
+        ggml_tensor * build_loop_mixer(ggml_tensor * x, ggml_tensor * s_prev, int ip, int p);
+        ggml_tensor * build_loopcd_hidden(ggml_tensor * s_prev, ggml_tensor * ref, float omega);
+
         ggml_tensor * build_layer_attn(
               llm_graph_input_attn_kv * inp_attn,
   const llama_memory_hybrid_idx_context * mctx_hyb,

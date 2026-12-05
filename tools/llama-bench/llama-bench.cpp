@@ -376,6 +376,8 @@ struct cmd_params {
     bool                             no_warmup;
     output_formats                   output_format;
     output_formats                   output_format_stderr;
+    float                            loopcd_omega = 0.15f;
+    uint32_t                         loopcd_ref   = 0;
 };
 
 static const cmd_params cmd_params_defaults = {
@@ -471,6 +473,8 @@ static void print_usage(int /* argc */, char ** argv) {
     printf("  --cpu-strict <0|1>                                (default: %s)\n", join(cmd_params_defaults.cpu_strict, ",").c_str());
     printf("  --poll <0...100>                                  (default: %s)\n", join(cmd_params_defaults.poll, ",").c_str());
     printf("  -ngl, --n-gpu-layers <n>                          (default: %s)\n", join(cmd_params_defaults.n_gpu_layers, ",").c_str());
+    printf("  --loopcd-omega <f>                                (default: %.2f)\n", cmd_params_defaults.loopcd_omega);
+    printf("  --loopcd-ref <n>                                  (default: %u)\n", cmd_params_defaults.loopcd_ref);
     printf("  -ncmoe, --n-cpu-moe <n>                           (default: %s)\n", join(cmd_params_defaults.n_cpu_moe, ",").c_str());
     printf("  -sm, --split-mode <none|layer|row|tensor>         (default: %s)\n", join(transform_to_str(cmd_params_defaults.split_mode, split_mode_str), ",").c_str());
     printf("  -mg, --main-gpu <i>                               (default: %s)\n", join(cmd_params_defaults.main_gpu, ",").c_str());
@@ -731,6 +735,18 @@ static cmd_params parse_cmd_params(int argc, char ** argv) {
                 }
                 auto p = parse_int_range(argv[i], /*allow_negative=*/true);
                 params.n_gpu_layers.insert(params.n_gpu_layers.end(), p.begin(), p.end());
+            } else if (arg == "--loopcd-omega") {
+                if (++i >= argc) {
+                    invalid_param = true;
+                    break;
+                }
+                params.loopcd_omega = std::stof(argv[i]);
+            } else if (arg == "--loopcd-ref") {
+                if (++i >= argc) {
+                    invalid_param = true;
+                    break;
+                }
+                params.loopcd_ref = (uint32_t) std::stoul(argv[i]);
             } else if (arg == "-ncmoe" || arg == "--n-cpu-moe") {
                 if (++i >= argc) {
                     invalid_param = true;
@@ -1241,6 +1257,8 @@ struct cmd_params_instance {
     bool               repack;
     size_t             fit_target;
     uint32_t           fit_min_ctx;
+    float              loopcd_omega = 0.15f;
+    uint32_t           loopcd_ref   = 0;
 
     llama_model_params to_llama_mparams() const {
         llama_model_params mparams = llama_model_default_params();
@@ -1318,6 +1336,8 @@ struct cmd_params_instance {
         cparams.embeddings      = embeddings;
         cparams.op_offload      = !no_op_offload;
         cparams.swa_full        = false;
+        cparams.loopcd_omega    = loopcd_omega;
+        cparams.loopcd_ref      = loopcd_ref;
 
         return cparams;
     }
@@ -1470,6 +1490,11 @@ static std::vector<cmd_params_instance> get_cmd_params_instances(const cmd_param
         }
     }
     // clang-format on
+
+    for (auto & inst : instances) {
+        inst.loopcd_omega = params.loopcd_omega;
+        inst.loopcd_ref   = params.loopcd_ref;
+    }
 
     return instances;
 }

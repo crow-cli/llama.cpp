@@ -38,6 +38,8 @@ struct llama_cparams {
     uint32_t loopcd_pass;         // amateur pass, 1-based, must be < n_passes
     float loopcd_lambda;          // contrastive strength
     float loopcd_alpha;           // plausibility threshold (fraction of expert max prob)
+    float loopcd_omega;           // LoopCD-Hidden extrapolation strength (qwen4exp loop; 0 = unguided)
+    uint32_t loopcd_ref;          // LoopCD-Hidden reference: 0 = first pass, 1 = penultimate pass
     bool embeddings_nextn;        // also extract the hidden state before the final output norm
     bool embeddings_nextn_masked; // extract for only rows where batch.logits != 0
     bool causal_attn;

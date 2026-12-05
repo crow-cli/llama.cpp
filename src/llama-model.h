@@ -941,6 +941,8 @@ struct llama_model {
     struct ggml_tensor * hc_head_norm = nullptr;
     struct ggml_tensor * hc_head_down = nullptr;
     struct ggml_tensor * hc_head_up   = nullptr;
+    // LoopCD loop adapter tensors keyed by GGUF name (qwen4exp entry/mixer bridges + per-pass gates)
+    std::map<std::string, ggml_tensor *> loop_adapter;
     struct ggml_tensor * per_layer_model_proj = nullptr;
     struct ggml_tensor * per_layer_proj_norm  = nullptr;
 
