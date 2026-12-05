@@ -370,6 +370,28 @@ llama_model_inkling2::graph::graph(const llm_graph_params & params) : llm_graph_
         throw std::runtime_error("inkling2: --loopcd and --mol-hybrid are mutually exclusive");
     }
 
+    // LoopCD-Hidden (arXiv:2610.02185): extrapolate the final pass-exit hidden state right before the coda
+    ggml_tensor * m_first = nullptr;
+    ggml_tensor * m_prev  = nullptr;
+    const bool loopcd_hidden = cparams.loopcd_hidden && cparams.loopcd_omega != 0.0f;
+    if (cparams.loopcd_hidden && hparams.loop_n_pass < 2) {
+        throw std::runtime_error("inkling2: --loopcd-hidden requires a looped model (loop_n_pass > 1)");
+    }
+    if (cparams.loopcd_hidden && (cparams.loopcd || cparams.mol_hybrid)) {
+        throw std::runtime_error("inkling2: --loopcd-hidden is mutually exclusive with --loopcd and --mol-hybrid");
+    }
+    bool loopcd_hidden_done = false;
+    auto loopcd_hidden_extrapolate = [&](ggml_tensor * m_final) -> ggml_tensor * {
+        // h_cd = rms_match(m_final + omega*(m_final - m_ref), m_final), rms(v) = sqrt(mean(v^2) + 1e-6)
+        ggml_tensor * m_ref  = cparams.loopcd_ref_first ? m_first : m_prev;
+        ggml_tensor * extrap = ggml_add(ctx0, m_final, ggml_scale(ctx0, ggml_sub(ctx0, m_final, m_ref), cparams.loopcd_omega));
+        auto mean_sq = [&](ggml_tensor * t) {
+            return ggml_scale_bias(ctx0, ggml_sum_rows(ctx0, ggml_sqr(ctx0, t)), 1.0f/n_embd, 1e-6f);
+        };
+        ggml_tensor * ratio = ggml_sqrt(ctx0, ggml_div(ctx0, mean_sq(m_final), mean_sq(extrap)));
+        return ggml_mul(ctx0, extrap, ratio);
+    };
+
     // MoL-Hybrid: decode tokens skip the final core pass; prefill keeps all passes
     const bool hybrid = cparams.mol_hybrid && hparams.loop_n_pass > 1 && n_tokens == 1;
     const int  hybrid_skip_begin = (int) (hparams.loop_core_start + (hparams.loop_n_pass - 1)*n_loop_core);
@@ -381,6 +403,12 @@ llama_model_inkling2::graph::graph(const llm_graph_params & params) : llm_graph_
         }
         const auto & layer = model.layers[il];
         const int    ip    = hparams.loop_layer(il);
+
+        if (loopcd_hidden && !loopcd_hidden_done && n_loop_core > 0 && ip >= (int) hparams.loop_core_end) {
+            cur = loopcd_hidden_extrapolate(cur);
+            loopcd_hidden_done = true;
+            cb(cur, "loopcd_hidden", -1);
+        }
 
         ggml_tensor * messages[4] = {nullptr, nullptr, nullptr, nullptr};
 
@@ -394,6 +422,14 @@ llama_model_inkling2::graph::graph(const llm_graph_params & params) : llm_graph_
                 } else {
                     bank.assign(blocks.begin() + prelude_blocks.size() + 1, blocks.end());
                     bank_last = cur;
+                    if (loopcd_hidden) {
+                        if (pass == 1) {
+                            m_first = bank_last;
+                        }
+                        if (pass == (int) hparams.loop_n_pass - 1) {
+                            m_prev = bank_last;
+                        }
+                    }
                     blocks    = prelude_blocks;
                     cur       = prelude_cur;
                     if (cparams.loopcd && pass == (int) cparams.loopcd_pass) {
@@ -658,6 +694,11 @@ llama_model_inkling2::graph::graph(const llm_graph_params & params) : llm_graph_
 
         cur = ggml_add(ctx0, ffn_inp, cur);
         cb(cur, "l_out", il);
+    }
+
+    if (loopcd_hidden && !loopcd_hidden_done) {
+        cur = loopcd_hidden_extrapolate(cur);
+        cb(cur, "loopcd_hidden", -1);
     }
 
     cur = ggml_reshape_2d(ctx0, mix(blocks, cur, model.output_res_query), n_embd, n_tokens);

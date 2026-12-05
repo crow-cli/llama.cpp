@@ -1497,6 +1497,10 @@ llm_arch llm_arch_from_string(const std::string & name) {
         return LLM_ARCH_GLM5_NEXT;
     }
 
+    if (name == "inkling2_loop") { // looped Inkling GGUFs name the arch after the loop variant
+        return LLM_ARCH_INKLING2;
+    }
+
     return LLM_ARCH_UNKNOWN;
 }
 

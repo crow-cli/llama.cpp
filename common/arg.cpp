@@ -3585,6 +3585,33 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_LOOPCD_ALPHA"));
     add_opt(common_arg(
+        {"--loopcd-hidden"},
+        string_format("enable LoopCD-Hidden hidden-state extrapolation before the coda (arXiv:2610.02185, inkling2_loop models only) (default: %s)", params.loopcd_hidden ? "enabled" : "disabled"),
+        [](common_params & params) {
+            params.loopcd_hidden = true;
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_LOOPCD_HIDDEN"));
+    add_opt(common_arg(
+        {"--loopcd-omega"}, "F",
+        string_format("LoopCD-Hidden extrapolation strength, 0 disables (default: %.2f)", (double) params.loopcd_omega),
+        [](common_params & params, const std::string & value) {
+            params.loopcd_omega = std::stof(value);
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_LOOPCD_OMEGA"));
+    add_opt(common_arg(
+        {"--loopcd-ref"}, "first|prev",
+        string_format("LoopCD-Hidden reference pass exit: first (m_0) or prev (m_{T-2}) (default: %s)", params.loopcd_ref_first ? "first" : "prev"),
+        [](common_params & params, const std::string & value) {
+            if (value == "first") {
+                params.loopcd_ref_first = true;
+            } else if (value == "prev") {
+                params.loopcd_ref_first = false;
+            } else {
+                throw std::invalid_argument("invalid value");
+            }
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_LOOPCD_REF"));
+    add_opt(common_arg(
         {"--rerank", "--reranking"},
         string_format("enable reranking endpoint on server (default: %s)", "disabled"),
         [](common_params & params) {

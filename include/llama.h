@@ -417,6 +417,7 @@ extern "C" {
         uint32_t loopcd_pass;   // LoopCD amateur pass (1-based, inkling2_loop only)
         float    loopcd_lambda; // LoopCD contrastive strength
         float    loopcd_alpha;  // LoopCD plausibility threshold
+        float    loopcd_omega;  // LoopCD-Hidden extrapolation strength, 0 = off (inkling2_loop only)
 
         // Abort callback
         // if it returns true, execution of llama_decode() will be aborted
@@ -437,6 +438,8 @@ extern "C" {
                           // ref: https://github.com/ggml-org/llama.cpp/pull/14363
         bool loopcd;      // LoopCD contrastive decoding against an earlier loop pass (inkling2_loop only)
         bool mol_hybrid;  // MoL-Hybrid: full-pass prefill, single-pass decode (inkling2 loop only)
+        bool loopcd_hidden;    // LoopCD-Hidden: hidden-state extrapolation before the coda (inkling2_loop only)
+        bool loopcd_ref_first; // LoopCD-Hidden reference: first pass exit (true) vs previous pass exit (false)
 
         // [EXPERIMENTAL]
         // backend sampler chain configuration (make sure the caller keeps the sampler chains alive)

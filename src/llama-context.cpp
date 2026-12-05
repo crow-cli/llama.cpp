@@ -208,6 +208,9 @@ llama_context::llama_context(
     cparams.loopcd_pass             = params.loopcd_pass;
     cparams.loopcd_lambda           = params.loopcd_lambda;
     cparams.loopcd_alpha            = params.loopcd_alpha;
+    cparams.loopcd_hidden           = params.loopcd_hidden;
+    cparams.loopcd_omega            = params.loopcd_omega;
+    cparams.loopcd_ref_first        = params.loopcd_ref_first;
     cparams.embeddings_nextn        = false;
     cparams.embeddings_nextn_masked = false;
     cparams.offload_kqv             = params.offload_kqv;
@@ -4586,6 +4589,7 @@ llama_context_params llama_context_default_params() {
         /*.loopcd_pass                 =*/ 1,
         /*.loopcd_lambda               =*/ 0.3f,
         /*.loopcd_alpha                =*/ 0.1f,
+        /*.loopcd_omega                =*/ 0.15f,
         /*.abort_callback              =*/ nullptr,
         /*.abort_callback_data         =*/ nullptr,
         /*.embeddings                  =*/ false,
@@ -4596,6 +4600,8 @@ llama_context_params llama_context_default_params() {
         /*.kv_unified                  =*/ false,
         /*.loopcd                      =*/ false,
         /*.mol_hybrid                  =*/ false,
+        /*.loopcd_hidden               =*/ false,
+        /*.loopcd_ref_first            =*/ false,
         /*.sampler                     =*/ nullptr,
         /*.n_sampler                   =*/ 0,
         /*.ctx_other                   =*/ nullptr,

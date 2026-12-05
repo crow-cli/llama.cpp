@@ -621,6 +621,9 @@ struct common_params {
     uint32_t loopcd_pass   = 1;     // amateur pass, 1-based, must be < number of loop passes
     float    loopcd_lambda = 0.3f;  // contrastive strength
     float    loopcd_alpha  = 0.1f;  // plausibility threshold (fraction of expert max prob)
+    bool     loopcd_hidden = false; // LoopCD-Hidden: hidden-state extrapolation before the coda (inkling2 loop, arXiv:2610.02185)
+    float    loopcd_omega  = 0.15f; // LoopCD-Hidden extrapolation strength (0 = off)
+    bool     loopcd_ref_first = false; // LoopCD-Hidden reference: first pass exit (true) vs previous pass exit (false)
 
     bool input_prefix_bos  = false; // prefix BOS to user inputs, preceding input_prefix
     bool verbose_prompt    = false; // print prompt tokens before generation
